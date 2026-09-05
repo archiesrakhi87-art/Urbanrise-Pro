@@ -24,7 +24,17 @@
       "Bash(git ls-remote *)",
       "Bash(git remote *)",
       "Bash(gh auth *)",
-      "Bash(gh api *)"
+      "Bash(gh api *)",
+      "Bash(mkdir -p dist api/dist)",
+      "Bash(git -C /home/runner/workspace add vercel.json)",
+      "Bash(git -C /home/runner/workspace diff --cached)",
+      "Bash(curl -s -i https://urbanrisepro.vercel.app/)",
+      "Bash(curl -s -i https://urbanrisepro.vercel.app/api/healthz)",
+      "Bash(curl -s -i -X POST https://urbanrisepro.vercel.app/api/auth/send-otp -H \"Content-Type: application/json\" -d '{\"phone\":\"9025020376\"}')",
+      "Bash(curl -s -i -X POST https://urbanrisepro.vercel.app/api/auth/admin-login -H \"Content-Type: application/json\" -d '{\"phone\":\"9000000000\",\"secret\":\"test\"}')",
+      "Bash(curl -s -i -X POST https://urbanrisepro.vercel.app/api/auth/verify-otp -H \"Content-Type: application/json\" -d '{\"phone\":\"9025020376\",\"otp\":\"123456\",\"role\":\"resident\"}')",
+      "Bash(curl -s -i -X POST https://urbanrisepro.vercel.app/api/auth/admin-login -H \"Content-Type: application/json\" -d '{\"phone\":\"9000000000\",\"secret\":\"wrong\"}')",
+      "Bash(curl -s -i -c /tmp/claude-1000/-home-runner-workspace/68bb91e4-e072-472f-82f5-fc1b979fe6b4/scratchpad/cookies.txt -X POST https://urbanrisepro.vercel.app/api/auth/verify-otp -H \"Content-Type: application/json\" -d '{\"phone\":\"9025020376\",\"otp\":\"123456\",\"role\":\"resident\"}')"
     ]
   }
 }
