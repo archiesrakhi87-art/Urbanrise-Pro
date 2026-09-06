@@ -138,9 +138,9 @@ SESSION_SECRET=your-random-session-secret
 ADMIN_SECRET=your-admin-login-secret
 ```
 
-### 4. Push the database schema
+### 4. Apply database migrations
 ```bash
-pnpm --filter @workspace/db run push
+pnpm --filter @workspace/db run migrate
 ```
 
 ### 5. Start the API server
@@ -157,17 +157,19 @@ The app will be available at `http://localhost:24209`.
 
 ---
 
-## 👤 Default Accounts (Development)
+## 👤 Authentication (Development)
 
-The database is seeded with demo data on first run.
+Demo data is seeded only when `SEED_DEMO_DATA=true`. Development can use the
+fixed OTP `123456` only when `OTP_TEST_MODE=true`; production ignores test mode
+and requires MSG91.
 
-| Role | Phone | OTP |
-|------|-------|-----|
-| Resident | Any seeded number | Any 6-digit code |
-| Provider | Any seeded number | Any 6-digit code |
-| Admin | `9000000000` | Uses `ADMIN_SECRET` env var |
+Administrators are individual database accounts and use the same OTP flow.
+Bootstrap an approved admin phone once with:
 
-> **Note:** OTP verification is stubbed for the MVP — any 6-digit code is accepted. Real SMS integration is planned (see roadmap).
+```bash
+CONFIRM_BOOTSTRAP_ADMIN=YES BOOTSTRAP_ADMIN_PHONE=<phone> \
+  pnpm --filter @workspace/api-server run admin:bootstrap
+```
 
 ---
 
@@ -183,8 +185,9 @@ pnpm run build
 # Regenerate API hooks and Zod schemas from openapi.yaml
 pnpm --filter @workspace/api-spec run codegen
 
-# Push DB schema changes (dev only — does NOT run on production)
-pnpm --filter @workspace/db run push
+# Generate and apply tracked DB migrations
+pnpm --filter @workspace/db run generate
+pnpm --filter @workspace/db run migrate
 ```
 
 ---
@@ -195,7 +198,7 @@ The REST API is defined in `lib/api-spec/openapi.yaml`. Key endpoint groups:
 
 | Group | Base Path | Description |
 |-------|-----------|-------------|
-| Auth | `/api/auth` | OTP login, admin login, session, logout |
+| Auth | `/api/auth` | MSG91 OTP login, role-aware session, logout |
 | Providers | `/api/providers` | List, profile, onboarding, KYC upload |
 | Bookings | `/api/bookings` | Create, list, update status |
 | Reviews | `/api/reviews` | Post and fetch reviews |

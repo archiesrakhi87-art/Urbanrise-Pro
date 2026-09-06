@@ -6,3 +6,4 @@ export * from "./reviews";
 export * from "./disputes";
 export * from "./upskilling";
 export * from "./local-partners";
+export * from "./otp-verifications";

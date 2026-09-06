@@ -16,9 +16,11 @@ if (Number.isNaN(port) || port <= 0) {
   throw new Error(`Invalid PORT value: "${rawPort}"`);
 }
 
-seed().catch((err) => {
-  logger.error({ err }, "Seed failed");
-});
+if (process.env["SEED_DEMO_DATA"] === "true") {
+  seed().catch((err) => {
+    logger.error({ err }, "Demo seed failed");
+  });
+}
 
 app.listen(port, (err) => {
   if (err) {

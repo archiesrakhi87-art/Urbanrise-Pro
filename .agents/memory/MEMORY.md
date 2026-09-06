@@ -1,0 +1,1 @@
+- [Patched transitive build dependencies](patched-build-dependencies.md) — pnpm overrides for Orval/Vite/Express need matching direct workspace declarations.

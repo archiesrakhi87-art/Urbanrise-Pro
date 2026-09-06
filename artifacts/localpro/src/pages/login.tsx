@@ -32,11 +32,6 @@ export default function Login() {
   const [otp, setOtp] = useState("");
   const [role, setRole] = useState<"resident" | "provider">("resident");
 
-  // Admin login state
-  const [adminPhone, setAdminPhone] = useState("");
-  const [adminSecret, setAdminSecret] = useState("");
-  const [adminLoading, setAdminLoading] = useState(false);
-
   // staleTime: 0 forces a live server round-trip every time Login mounts.
   // This prevents stale React Query cache from triggering a redirect when the
   // session cookie is gone (e.g. server restart, new browser context), which
@@ -83,7 +78,7 @@ export default function Login() {
       {
         onSuccess: () => {
           setStep("otp");
-          toast({ title: "OTP Sent", description: "Use any 6-digit code for this demo." });
+          toast({ title: "OTP Sent", description: "Enter the 6-digit code sent to your phone." });
         },
         onError: (err: unknown) => {
           const msg = err instanceof Error ? err.message : "Failed to send OTP";
@@ -102,7 +97,22 @@ export default function Login() {
     verifyOtpMut.mutate(
       { data: { phone, otp, role } },
       {
-        onSuccess: (session) => {
+        onSuccess: async (session) => {
+          if (mode === "admin" && session.role !== "admin") {
+            await fetch("/api/auth/logout", {
+              method: "POST",
+              credentials: "include",
+            }).catch(() => undefined);
+            queryClient.removeQueries({ queryKey: getGetMeQueryKey() });
+            toast({
+              title: "Admin access denied",
+              description: "This phone number is not assigned to an administrator.",
+              variant: "destructive",
+            });
+            setStep("phone");
+            setOtp("");
+            return;
+          }
           queryClient.setQueryData(getGetMeQueryKey(), session);
           // Claim the module-level guard BEFORE navigating so the useEffect
           // redirect (triggered by setQueryData) sees it already set and bails.
@@ -118,38 +128,6 @@ export default function Login() {
         },
       }
     );
-  };
-
-  const handleAdminLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!adminPhone || !adminSecret) {
-      toast({ title: "Missing fields", description: "Phone and secret are required", variant: "destructive" });
-      return;
-    }
-    setAdminLoading(true);
-    try {
-      const res = await fetch("/api/auth/admin-login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ phone: adminPhone, secret: adminSecret }),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({})) as Record<string, unknown>;
-        throw new Error((err["error"] as string) ?? "Login failed");
-      }
-      const session = await res.json() as { role: string };
-      queryClient.setQueryData(getGetMeQueryKey(), session);
-      // Claim the guard before navigating so the useEffect doesn't fire a second redirect.
-      _loginRedirectFired = true;
-      toast({ title: "Admin access granted" });
-      setLocation("/admin/metrics");
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Admin login failed";
-      toast({ title: "Login failed", description: msg, variant: "destructive" });
-    } finally {
-      setAdminLoading(false);
-    }
   };
 
   if (isUserLoading) return null;
@@ -177,7 +155,7 @@ export default function Login() {
             className={`flex-1 py-2 px-3 rounded-md text-sm font-medium transition-colors ${
               mode === "resident" ? "bg-background shadow-sm text-foreground" : "text-muted-foreground"
             }`}
-            onClick={() => { setMode("resident"); setStep("phone"); }}
+            onClick={() => { setMode("resident"); setStep("phone"); setOtp(""); }}
           >
             Resident / Provider
           </button>
@@ -185,20 +163,26 @@ export default function Login() {
             className={`flex-1 py-2 px-3 rounded-md text-sm font-medium transition-colors flex items-center justify-center gap-2 ${
               mode === "admin" ? "bg-background shadow-sm text-foreground" : "text-muted-foreground"
             }`}
-            onClick={() => setMode("admin")}
+            onClick={() => { setMode("admin"); setStep("phone"); setOtp(""); }}
           >
             <ShieldCheck className="w-3.5 h-3.5" />
             Admin
           </button>
         </div>
 
-        {mode === "resident" ? (
-          <Card className="border-border shadow-xl">
+        <Card className="border-border shadow-xl">
             <CardHeader>
-              <CardTitle>{step === "phone" ? "Sign In" : "Verify OTP"}</CardTitle>
+              <CardTitle className={mode === "admin" ? "flex items-center gap-2" : undefined}>
+                {mode === "admin" && <ShieldCheck className="w-5 h-5 text-primary" />}
+                {step === "phone"
+                  ? mode === "admin" ? "Admin Login" : "Sign In"
+                  : "Verify OTP"}
+              </CardTitle>
               <CardDescription>
                 {step === "phone"
-                  ? "Enter your mobile number to continue."
+                  ? mode === "admin"
+                    ? "Enter the phone number assigned to your administrator account."
+                    : "Enter your mobile number to continue."
                   : `OTP sent to ${phone}`}
               </CardDescription>
             </CardHeader>
@@ -241,7 +225,7 @@ export default function Login() {
                     />
                   </div>
 
-                  <div className="space-y-3 pt-2 border-t border-border">
+                  {mode === "resident" && <div className="space-y-3 pt-2 border-t border-border">
                     <label className="text-sm font-medium block text-center">New Account? Choose Role:</label>
                     <div className="grid grid-cols-2 gap-3">
                       <button
@@ -267,7 +251,7 @@ export default function Login() {
                         {t("auth.login.roleProvider")}
                       </button>
                     </div>
-                  </div>
+                  </div>}
 
                   <Button type="submit" className="w-full" disabled={verifyOtpMut.isPending}>
                     {verifyOtpMut.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : null}
@@ -287,48 +271,6 @@ export default function Login() {
               )}
             </CardContent>
           </Card>
-        ) : (
-          <Card className="border-border shadow-xl">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <ShieldCheck className="w-5 h-5 text-primary" /> Admin Login
-              </CardTitle>
-              <CardDescription>Restricted access. Requires admin credentials.</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <form onSubmit={handleAdminLogin} className="space-y-4">
-                <div className="space-y-2">
-                  <label className="text-sm font-medium">Admin Phone Number</label>
-                  <div className="flex">
-                    <span className="inline-flex items-center px-3 rounded-l-md border border-r-0 border-input bg-muted text-muted-foreground text-sm">
-                      +91
-                    </span>
-                    <Input
-                      type="tel"
-                      value={adminPhone}
-                      onChange={(e) => setAdminPhone(e.target.value)}
-                      placeholder="Admin phone"
-                      className="rounded-l-none"
-                    />
-                  </div>
-                </div>
-                <div className="space-y-2">
-                  <label className="text-sm font-medium">Admin Secret</label>
-                  <Input
-                    type="password"
-                    value={adminSecret}
-                    onChange={(e) => setAdminSecret(e.target.value)}
-                    placeholder="Server-configured secret"
-                  />
-                </div>
-                <Button type="submit" className="w-full" disabled={adminLoading}>
-                  {adminLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <ShieldCheck className="mr-2 h-4 w-4" />}
-                  Login as Admin
-                </Button>
-              </form>
-            </CardContent>
-          </Card>
-        )}
       </div>
     </div>
   );

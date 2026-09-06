@@ -1,9 +1,6 @@
 import { Router, type IRouter, type Request, type Response } from "express";
 import { eq } from "drizzle-orm";
 import multer from "multer";
-import path from "path";
-import fs from "fs";
-import os from "os";
 import { db, providersTable, usersTable, serviceCategoriesTable } from "@workspace/db";
 import {
   ListProvidersQueryParams,
@@ -16,30 +13,19 @@ import {
   AssignBadgeBody,
 } from "@workspace/api-zod";
 import { logEvent } from "../lib/events";
-
-// Configure multer disk storage.
-// On Vercel the deployed function bundle (process.cwd()) is read-only —
-// only os.tmpdir() ("/tmp") is writable, so default there when running on Vercel.
-const uploadsDir =
-  process.env["UPLOADS_DIR"] ??
-  (process.env["VERCEL"] ? path.join(os.tmpdir(), "uploads") : path.join(process.cwd(), "uploads"));
-fs.mkdirSync(uploadsDir, { recursive: true });
-
-const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, uploadsDir),
-  filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname) || ".bin";
-    cb(null, `${Date.now()}-${Math.random().toString(36).slice(2)}${ext}`);
-  },
-});
+import {
+  buildKycObjectPath,
+  createKycSignedUrl,
+  deleteKycObject,
+  isKycStorageConfigured,
+  KycStorageError,
+  uploadKycObject,
+  validateKycFile,
+} from "../lib/kyc-storage";
 
 const upload = multer({
-  storage,
+  storage: multer.memoryStorage(),
   limits: { fileSize: 10 * 1024 * 1024 }, // 10 MB
-  fileFilter: (_req, file, cb) => {
-    const allowed = ["image/jpeg", "image/png", "image/webp", "application/pdf", "video/mp4"];
-    cb(null, allowed.includes(file.mimetype));
-  },
 });
 
 const router: IRouter = Router();
@@ -87,7 +73,9 @@ async function buildProviderDetail(
     // photoUrl is a selfie — shown on public profile cards; idDocUrl is KYC-sensitive
     photoUrl: provider.photoUrl,
     // idDocUrl only included for the owning provider or admin (default: excluded)
-    ...(opts.includeDocUrls ? { idDocUrl: provider.idDocUrl } : {}),
+    ...(opts.includeDocUrls
+      ? { idDocUrl: provider.idDocUrl ? `/api/documents/${encodeURIComponent(provider.idDocUrl)}` : null }
+      : {}),
     kycStatus: provider.kycStatus,
     kycNotes: provider.kycNotes,
     badgeTags: provider.badgeTags,
@@ -245,11 +233,16 @@ router.post("/providers/me/onboarding", async (req, res): Promise<void> => {
 });
 
 // POST /providers/me/upload — multipart file upload (multer)
-// requireAuthMiddleware runs BEFORE multer so unauthenticated callers are rejected
-// before any disk I/O happens, preventing storage-abuse / DoS.
+// requireAuthMiddleware runs before multer so unauthenticated callers are rejected
+// before buffering any uploaded bytes.
 router.post("/providers/me/upload", requireAuthMiddleware, upload.single("file"), async (req, res): Promise<void> => {
   const userId = requireAuth(req, res);
   if (!userId) return;
+
+  if (!isKycStorageConfigured()) {
+    res.status(503).json({ error: "KYC uploads are not configured" });
+    return;
+  }
 
   if (!req.file) {
     res.status(400).json({ error: "No file received" });
@@ -257,25 +250,49 @@ router.post("/providers/me/upload", requireAuthMiddleware, upload.single("file")
   }
 
   const docType = (req.body as Record<string, string>)["docType"] ?? "id_doc";
-  // Serve files through the authenticated /api/documents/ endpoint — not publicly
-  const fileUrl = `/api/documents/${req.file.filename}`;
-
-  // Map docType to the correct column
   const urlField =
     docType === "photo" || docType === "kyc_selfie"
       ? "photoUrl"
       : "idDocUrl";
+  const documentKind = urlField === "photoUrl" ? "photo" : "id_doc";
+
+  let extension: string;
+  try {
+    ({ extension } = validateKycFile(req.file));
+  } catch (error) {
+    res.status(400).json({ error: error instanceof Error ? error.message : "Invalid KYC file" });
+    return;
+  }
+
+  const [provider] = await db.select().from(providersTable).where(eq(providersTable.userId, userId));
+  if (!provider) {
+    res.status(404).json({ error: "Not a provider" });
+    return;
+  }
+
+  const objectPath = buildKycObjectPath(userId, provider.id, documentKind, extension);
+  try {
+    await uploadKycObject(objectPath, req.file);
+  } catch (error) {
+    req.log.error({ err: error }, "KYC storage upload failed");
+    res.status(503).json({ error: "Unable to store KYC document" });
+    return;
+  }
 
   await db
     .update(providersTable)
-    .set({ [urlField]: fileUrl })
+    .set({ [urlField]: objectPath })
     .where(eq(providersTable.userId, userId));
 
-  const [provider] = await db.select().from(providersTable).where(eq(providersTable.userId, userId));
+  // A delete failure does not invalidate the successful replacement.
+  void deleteKycObject(provider[urlField]).catch((error: unknown) => {
+    req.log.warn({ err: error }, "Unable to delete replaced KYC document");
+  });
 
-  logEvent("provider.document_uploaded", { userId, providerId: provider?.id, docType });
+  logEvent("provider.document_uploaded", { userId, providerId: provider.id, docType });
 
-  res.json({ url: fileUrl, docType });
+  // Keep the existing response shape, without disclosing the private object path.
+  res.json({ url: `/api/documents/${encodeURIComponent(objectPath)}`, docType });
 });
 
 // PATCH /providers/me/profile
@@ -427,14 +444,14 @@ router.post("/admin/providers/:id/badge", async (req, res): Promise<void> => {
   res.json(await buildProviderDetail(provider, user, { includeDocUrls: true }));
 });
 
-// GET /api/documents/:filename — authenticated document serving
-// Admin: access any file. Provider: only their own photoUrl / idDocUrl. Resident: 403.
-router.get("/documents/:filename", async (req, res): Promise<void> => {
+// GET /api/documents/:objectPath — signed, authenticated document access.
+// Admin: access any managed document. Provider: only their own document. Resident: 403.
+router.get("/documents/:objectPath", async (req, res): Promise<void> => {
   const userId = requireAuth(req, res);
   if (!userId) return;
 
-  const { filename } = req.params as { filename: string };
-  if (!filename || filename.includes("..") || filename.includes("/")) {
+  const objectPath = Array.isArray(req.params["objectPath"]) ? req.params["objectPath"][0] : req.params["objectPath"];
+  if (!objectPath || !/^providers\/\d+\/\d+\/(?:photo|id_doc)\/[0-9a-f-]+\.(?:jpg|jpeg|png|webp|pdf|mp4)$/i.test(objectPath)) {
     res.status(400).json({ error: "Invalid filename" });
     return;
   }
@@ -447,20 +464,19 @@ router.get("/documents/:filename", async (req, res): Promise<void> => {
       res.status(403).json({ error: "Forbidden" });
       return;
     }
-    const requestedUrl = `/api/documents/${filename}`;
-    const ownedUrls = [provider.idDocUrl, provider.photoUrl].filter(Boolean);
-    if (!ownedUrls.includes(requestedUrl)) {
+    const ownedPaths = [provider.idDocUrl, provider.photoUrl].filter(Boolean);
+    if (!ownedPaths.includes(objectPath)) {
       res.status(403).json({ error: "Forbidden" });
       return;
     }
   }
 
-  const filePath = path.join(uploadsDir, filename);
-  res.sendFile(filePath, (err) => {
-    if (err) {
-      res.status(404).json({ error: "File not found" });
-    }
-  });
+  try {
+    res.redirect(302, await createKycSignedUrl(objectPath));
+  } catch (error) {
+    req.log.error({ err: error }, "KYC signed URL creation failed");
+    res.status(error instanceof KycStorageError ? 503 : 500).json({ error: "Document unavailable" });
+  }
 });
 
 export default router;

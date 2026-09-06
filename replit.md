@@ -10,13 +10,19 @@ The project is configured for Vercel. Connect your GitHub repo to Vercel and set
 |----------|-------|
 | `DATABASE_URL` | Your Neon connection string |
 | `SESSION_SECRET` | Same secret used in Replit |
-| `ADMIN_SECRET` | Same secret used in Replit |
+| `OTP_HASH_SECRET` | Independent high-entropy secret for OTP hashing |
+| `MSG91_AUTH_KEY` | MSG91 server API key |
+| `MSG91_TEMPLATE_ID` | Approved MSG91 OTP Flow template |
+| `SUPABASE_URL` | Production Supabase project URL |
+| `SUPABASE_SERVICE_ROLE_KEY` | Server-only Supabase service-role key |
+| `SUPABASE_KYC_BUCKET` | `kyc-production` |
+| `KYC_UPLOADS_ENABLED` | `true` in production only |
 | `NODE_ENV` | `production` |
-| `ALLOWED_ORIGINS` | Your Vercel production URL, e.g. `https://your-app.vercel.app` (optional — `*.vercel.app` is allowed automatically) |
+| `ALLOWED_ORIGINS` | Exact production/custom origins, comma-separated |
 
 Vercel build settings are in `vercel.json`. The build command builds both the API server (esbuild → `artifacts/api-server/dist/`) and the frontend (Vite → `artifacts/localpro/dist/public/`). The Express API is served as a serverless function from `api/index.js`.
 
-Database: schema is managed by Drizzle. The Neon database schema was pushed via `DATABASE_URL="<neon-url>" pnpm --filter @workspace/db run push`. No migration step is needed on deploy — the schema is already in sync.
+Database: schema is managed by tracked Drizzle migrations. Run `pnpm --filter @workspace/db run migrate` explicitly against Neon before deploying code that depends on a new schema.
 
 ## Run & Operate
 
@@ -25,9 +31,12 @@ Database: schema is managed by Drizzle. The Neon database schema was pushed via 
 - `pnpm run build` — typecheck + build all packages
 - `pnpm --filter @workspace/api-spec run codegen` — regenerate API hooks and Zod schemas from the OpenAPI spec
 - `pnpm --filter @workspace/db run push` — push DB schema changes (dev only)
+- `pnpm --filter @workspace/db run migrate` — apply tracked schema migrations
+- `pnpm --filter @workspace/api-server run admin:bootstrap` — one-time admin phone bootstrap (requires confirmation env vars)
 - Required env: `DATABASE_URL` — Postgres connection string
 - Required env: `SESSION_SECRET` — express-session secret
-- Required env: `ADMIN_SECRET` — secret for admin login (phone 9000000000)
+- Production auth: `OTP_HASH_SECRET`, `MSG91_AUTH_KEY`, `MSG91_TEMPLATE_ID`
+- Production KYC: server-only Supabase variables listed above
 
 ## Stack
 
@@ -53,9 +62,11 @@ Database: schema is managed by Drizzle. The Neon database schema was pushed via 
 ## Architecture decisions
 
 - No RLS — access control lives entirely in Express middleware, not the DB layer.
-- OTP is stubbed for MVP — any 6-digit code is accepted; real SMS via Task #7.
+- OTP challenges are HMAC-hashed in PostgreSQL, expire after five minutes, and are delivered by MSG91 in production.
+- Admins are individual database accounts authenticated by OTP; public OTP signup cannot create admins.
+- KYC files are private Supabase Storage objects; authorized access uses five-minute signed URLs.
 - Sessions in Postgres via connect-pg-simple (must be in esbuild externals list).
-- CORS allows any `*.replit.dev` and `*.replit.app` origin for Replit-managed deployments.
+- Production CORS and mutation origins are restricted to exact configured/deployment origins.
 - Wouter base path driven by `BASE_PATH` env var (set to `/` by artifact.toml).
 
 ## Product
@@ -74,7 +85,7 @@ Three user roles:
 
 - After any change to `artifacts/api-server/src/`, run `node build.mjs` inside `artifacts/api-server/` before restarting.
 - `connect-pg-simple` must remain in esbuild's `external` list or sessions break silently.
-- Admin login: POST /api/auth/admin-login with phone `9000000000` + `ADMIN_SECRET`.
+- Preview deployments intentionally keep KYC uploads disabled unless explicitly configured.
 - Booking status from API is `"requested"` (not `"pending"`) — the frontend active-bookings filter must include it.
 
 ## Pointers
